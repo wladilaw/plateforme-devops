@@ -5,8 +5,8 @@ resources:
   - ../../base
 images:
   - name: api
-    newName: api
-    newTag: initial
+    newName: ghcr.io/wladilaw/plateforme-devops
+    newTag: 070d9a36
 replicas:
   - name: api
     count: 2
