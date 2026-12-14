@@ -2,35 +2,85 @@ name: pipeline
 on:
   push:
     branches: [main]
-    paths: ["app/**"]
+    paths: ["app/**", ".github/workflows/**"]
+
 permissions:
   contents: write
   packages: write
+
+concurrency:
+  group: pipeline-main
+  cancel-in-progress: true
+
 jobs:
   construire-et-deployer:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
       - name: Tag et nom de l'image
         run: |
           echo "TAG=${GITHUB_SHA::8}" >> "$GITHUB_ENV"
           echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"
+
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - name: Construire les deux images locales
+        run: |
+          for arch in amd64 arm64; do
+            docker buildx build --platform "linux/$arch" --load --provenance=false \
+              --build-arg VERSION="$TAG" -t "$IMAGE:$TAG-$arch" app
+            test "$(docker image inspect -f '{{.Architecture}}' "$IMAGE:$TAG-$arch")" = "$arch"
+          done
+
+      - name: Trivy AMD64
+        uses: aquasecurity/trivy-action@v0.36.0
+        env:
+          TRIVY_IMAGE_SRC: docker
+          TRIVY_PLATFORM: linux/amd64
+        with:
+          image-ref: ${{ env.IMAGE }}:${{ env.TAG }}-amd64
+          scanners: vuln
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+
+      - name: Trivy ARM64
+        uses: aquasecurity/trivy-action@v0.36.0
+        env:
+          TRIVY_IMAGE_SRC: docker
+          TRIVY_PLATFORM: linux/arm64
+        with:
+          image-ref: ${{ env.IMAGE }}:${{ env.TAG }}-arm64
+          scanners: vuln
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+          skip-setup-trivy: true
+
       - uses: docker/login-action@v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - uses: docker/setup-qemu-action@v3
-      - uses: docker/setup-buildx-action@v3
-      - name: Construire et pousser
+
+      - name: Publier les images contrôlées
         run: |
-          docker buildx build --platform linux/amd64,linux/arm64 \
-            --build-arg VERSION=$TAG -t $IMAGE:$TAG --push app
-      - name: Ecrire le tag dans git
+          docker push "$IMAGE:$TAG-amd64"
+          docker push "$IMAGE:$TAG-arm64"
+          docker buildx imagetools create -t "$IMAGE:$TAG" "$IMAGE:$TAG-amd64" "$IMAGE:$TAG-arm64"
+
+      - name: Mettre à jour la version de dev
         run: |
+          git pull --ff-only origin main
+          git diff --quiet "$GITHUB_SHA" HEAD -- app .github/workflows
           cd deploy/overlays/dev
-          kustomize edit set image api=$IMAGE:$TAG
+          kustomize edit set image "api=$IMAGE:$TAG"
           git config user.name pipeline-ci
           git config user.email pipeline-ci@users.noreply.github.com
-          git commit -am "image $TAG"
-          git push
+          if ! git diff --quiet -- kustomization.yaml; then
+            git commit -m "image $TAG" -- kustomization.yaml
+            git push origin HEAD:main
+          fi
