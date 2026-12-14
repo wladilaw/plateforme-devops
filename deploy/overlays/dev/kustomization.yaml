@@ -7,4 +7,4 @@ resources:
 images:
 - name: api
   newName: ghcr.io/wladilaw/plateforme-devops
-  newTag: 070d9a36
+  newTag: 017c1e02
