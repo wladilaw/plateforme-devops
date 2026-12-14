@@ -1,0 +1,61 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: supervision
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: https://prometheus-community.github.io/helm-charts
+    chart: kube-prometheus-stack
+    targetRevision: 92.3.1
+    helm:
+      values: |
+        defaultRules: { create: false }
+        alertmanager: { enabled: false }
+        nodeExporter: { enabled: false }
+        kubeStateMetrics: { enabled: false }
+        kubeApiServer: { enabled: false }
+        kubelet: { enabled: false }
+        kubeControllerManager: { enabled: false }
+        coreDns: { enabled: false }
+        kubeEtcd: { enabled: false }
+        kubeScheduler: { enabled: false }
+        kubeProxy: { enabled: false }
+        grafana:
+          fullnameOverride: grafana
+          defaultDashboardsEnabled: false
+          sidecar:
+            dashboards:
+              enabled: true
+              label: grafana_dashboard
+              labelValue: "1"
+              searchNamespace: ALL
+        prometheus:
+          prometheusSpec:
+            serviceMonitorSelectorNilUsesHelmValues: false
+            ruleSelectorNilUsesHelmValues: false
+            evaluationInterval: 10s
+            retention: 1d
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: supervision
+  # Conserver le mot de passe généré par Helm à la première installation.
+  ignoreDifferences:
+    - kind: Secret
+      name: grafana
+      jsonPointers:
+        - /data/admin-password
+    - group: apps
+      kind: Deployment
+      name: grafana
+      jsonPointers:
+        - /spec/template/metadata/annotations/checksum~1secret
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true
+      - ServerSideApply=true
+      - RespectIgnoreDifferences=true
